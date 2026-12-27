@@ -1,0 +1,72 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  SOURCE: core/libs/prx/libkernel/DirectMemory/Export.cpp
+  TEST_SOURCE: core/libs/tests/GuestDirectMappingOom.cpp
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [main, fix]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+          submodules: recursive
+      - name: Select the sources
+        run: |
+          fix=$(git rev-parse HEAD~1)
+          base=$(git rev-parse HEAD~4)
+          test "$(git show "$base:$SOURCE" | grep -c NameUnnamedRange)" = 0
+          if [ "${{ matrix.arm }}" = main ]; then git checkout "$base" -- "$SOURCE"; fi
+          sed -i -E 's/Require\((FailEvery[A-Za-z]*\(true\)) == [A-Za-z]*\);/\1;/' "$TEST_SOURCE"
+          sed -n '/^int main/,$p' "$TEST_SOURCE"
+          test "$(grep -c '(true) ==' "$TEST_SOURCE")" = 0
+          echo "arm: ${{ matrix.arm }}"
+          echo "base: $base"
+          echo "fix: $fix"
+          git diff --stat "$fix" -- core
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build gdb libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_FLAGS=-g1
+      - run: cmake --build build --parallel --target guest_direct_mapping_oom_tests
+      - name: Run the test under gdb
+        run: |
+          rc=0
+          ctest --test-dir build -R '^guest_direct_mapping_oom$' --output-on-failure --no-tests=error || rc=$?
+          echo "ctest exit code: $rc"
+          program=$(find build -name guest_direct_mapping_oom_tests -type f | head -1)
+          test -n "$program"
+          passed=0
+          failed=0
+          for attempt in $(seq 20); do
+            code=0
+            timeout 60 "$program" > "attempt-$attempt.log" 2>&1 || code=$?
+            echo "attempt $attempt: exit code $code"
+            if [ "$code" = 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
+          done
+          echo "direct runs: $passed ended with 0, $failed did not"
+          cat attempt-*.log | sort | uniq -c | sort -rn | head -40
+          gdb -batch -ex 'handle SIGSEGV nostop noprint pass' -ex run -ex 'info threads' -ex 'bt 60' -ex 'thread apply all bt 25' --args "$program" 2>&1 | tail -250
