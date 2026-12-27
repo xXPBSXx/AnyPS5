@@ -1,0 +1,53 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  TARGETS: library_oracle_replay
+  TESTS: ^(library_oracle|library_oracle_replay_rows|library_oracle_libcnum|library_oracle_libcmisc)$
+
+jobs:
+  tests:
+    name: green
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: recursive
+      - name: Show the sources
+        run: |
+          head=$(git rev-parse HEAD~1)
+          test "$(git diff --name-only "$head" HEAD)" = .github/workflows/linux-einzeltest.yml
+          echo "head:  $head"
+          echo "tests: $TESTS"
+          grep -cvE '^#' tools/library-oracle/libcnum.golden.tsv tools/library-oracle/libcmisc.golden.tsv
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          python3 --version
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - run: cmake --build build --parallel --target $TARGETS
+      - name: Run the tests
+        run: |
+          rc=0
+          ctest --test-dir build -R "$TESTS" -V --no-tests=error 2>&1 | tee ctest.log || rc=$?
+          echo "ctest exit code: $rc"
+          grep -E 'compared [0-9]+ mismatched|NEW diff' ctest.log || true
+          test "$(grep -cE 'Test +#[0-9]+: library_oracle[a-z_]* \.+ +Passed' ctest.log)" = 4
+          exit "$rc"
