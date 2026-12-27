@@ -1,0 +1,89 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  SOURCES: >-
+    core/libs/prx/libc/include/FileStream.hpp
+    core/libs/prx/libc/src/FileAndHeap.cpp
+    core/libs/prx/libc/src/Formatting.cpp
+    core/libs/prx/libc/src/RuntimeSupport.cpp
+    core/libs/prx/libc/src/StandardStreams.cpp
+  CHANGED_TESTS: guest_libc_stream_pointers guest_libc_file_lock file_position guest_standard_streams guest_binary_word file_streams
+  TARGETS: ^(file_position_tests|file_stream_status_tests|file_streams_tests|guest_app_archive_tests|guest_append_streams_tests|guest_apr_read_tests|guest_avplayer_native_printf_tests|guest_binary_word_tests|guest_bounds_checking_tests|guest_closed_standard_descriptors_windows_tests|guest_closed_standard_streams_load_windows_tests|guest_err_tests|guest_file_lock_tests|guest_file_position_width_tests|guest_filesystem_tests|guest_fiopen_tests|guest_fopen_errors_tests|guest_fopen_long_host_path_tests|guest_formatting_tests|guest_freopen_host_log_tests|guest_freopen_host_standard_tests|guest_fwide_tests|guest_gets_tests|guest_host_standard_error_windows_tests|guest_kernel_app_archive_tests|guest_libc_file_lock_tests|guest_libc_fopen_name_tests|guest_libc_fputs_guest_fault_tests|guest_libc_internal_export_parity_tests|guest_libc_internal_file_position_tests|guest_libc_internal_filebuf_io_tests|guest_libc_internal_filebuf_lock_tests|guest_libc_internal_filebuf_narrow_tests|guest_libc_internal_filebuf_unlock_tests|guest_libc_internal_format_tests|guest_libc_internal_stream_tests|guest_libc_internal_variadic_forwards_tests|guest_libc_mode_name_tests|guest_libc_stream_pointers_tests|guest_libcxx_filebuf_lifecycle_tests|guest_libcxx_filebuf_sync_tests|guest_libcxx_ostream_tests|guest_line_reads_tests|guest_null_device_tests|guest_standard_stream_tests|guest_stdio_variadic_tests|guest_stream_buffer_host_write_tests|guest_stream_close_tests|guest_stream_purge_tests|guest_stream_status_pushback_tests|guest_wide_formatting_tests|guest_wide_stream_scan_tests)$
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [red, green]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: recursive
+      - name: Select the sources
+        run: |
+          base=$(git rev-parse HEAD~2)
+          fix=$(git rev-parse HEAD~1)
+          test "$(git diff --name-only "$fix" HEAD)" = .github/workflows/linux-einzeltest.yml
+          if [ "${{ matrix.arm }}" = red ]; then git checkout "$base" -- $SOURCES; fi
+          echo "arm:   ${{ matrix.arm }}"
+          echo "base:  $base"
+          echo "fix:   $fix"
+          echo "tests: $CHANGED_TESTS and the tests built from $TARGETS"
+          echo "changed against the fix:"
+          git diff --stat "$fix" -- core docs
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Build the stream tests
+        run: |
+          targets=$(ninja -C build -t targets all | sed -nE 's/^([A-Za-z0-9_]+): phony.*/\1/p' | grep -E "$TARGETS" | sort -u)
+          grep -qx guest_libc_stream_pointers_tests <<< "$targets"
+          echo "$targets"
+          cmake --build build --parallel --target $targets
+      - name: Run the changed tests
+        run: |
+          failed=0
+          for name in $CHANGED_TESTS; do
+            rc=0
+            ctest --test-dir build -R "^$name\$" --output-on-failure --no-tests=error 2>&1 | tee "$name.log" || rc=$?
+            echo "$name: ctest exit code $rc"
+            if [ "${{ matrix.arm }}" = green ]; then
+              if [ "$rc" -ne 0 ]; then failed=1; fi
+            elif [ "$rc" -eq 0 ]; then
+              failed=1
+            fi
+          done
+          if [ "${{ matrix.arm }}" = red ]; then
+            grep -F 'fputs_nid_postfix: expected a guest fault, got the exception: FileStream: null stream' guest_libc_stream_pointers.log
+            grep -F 'Expected a guest fault' file_streams.log
+          fi
+          exit "$failed"
+      - name: Run all tests of the built programs
+        if: matrix.arm == 'green'
+        run: |
+          targets=$(ninja -C build -t targets all | sed -nE 's/^([A-Za-z0-9_]+): phony.*/\1/p' | grep -E "$TARGETS" | sort -u)
+          tests=$(ctest --test-dir build --show-only=json-v1 | jq -r --arg t "$targets" '($t | split("\n")) as $p | .tests[] | select(.command != null) | select(any(.command[]; split("/") | last | IN($p[]))) | .name' | grep -v '^library_oracle_' | sort -u)
+          test -n "$tests"
+          ctest --test-dir build -R "^($(paste -sd'|' <<< "$tests"))\$" --output-on-failure --no-tests=error
