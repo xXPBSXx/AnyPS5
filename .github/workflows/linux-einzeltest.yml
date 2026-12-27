@@ -1,0 +1,66 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  SOURCE: core/libs/prx/libc/src/exception/Unwind.cpp
+  FAILING_TESTS: unwind_without_operator_new
+  TARGETS: unwind_without_operator_new_tests guest_uncaught_exceptions_tests guest_sce_v2_exceptions_tests unwind_cursor_tests unwind_callback_abi_tests guest_unwind_accessors_tests guest_libcxx_exception_pointer_tests guest_libc_rethrow_tests guest_exception_pointer_tests exception_personality_tests exception_runtime_tests exception_c_cleanup_tests unwind_enclosing_function_tests guest_backtrace_tests exception_stack_pointer_tests guest_dl_iterate_phdr_tests guest_exception_abi_entry_points_tests guest_unwind_enclosing_bounds_tests guest_exception_handler_tests guest_unwind_module_info_tests guest_unwind_module_info_failure_tests guest_direct_mapping_oom_tests
+  TESTS: ^(unwind_without_operator_new|guest_uncaught_exceptions|guest_sce_v2_exceptions|unwind_cursor(_(get|set)_(float_)?register)?|unwind_callback_abi_.*|guest_unwind_accessors|guest_libcxx_exception_pointer|guest_libc_rethrow|guest_exception_pointer|exception_personality|exception_runtime|exception_c_cleanup|unwind_enclosing_function|guest_backtrace|exception_stack_pointer|guest_dl_iterate_phdr|guest_exception_abi_entry_points|guest_unwind_enclosing_bounds|guest_exception_handler|guest_unwind_module_info|guest_unwind_module_info_failure|guest_direct_mapping_oom)$
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [red, green]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: recursive
+      - name: Select the sources
+        run: |
+          base=$(git rev-parse HEAD~2)
+          fix=$(git rev-parse HEAD~1)
+          test "$(git show "$base:$SOURCE" | grep -cF 'std::construct_at(load++')" = 0
+          test "$(git show "$fix:$SOURCE" | grep -cF 'std::construct_at(load++')" -gt 0
+          test "$(git diff --name-only "$fix" HEAD)" = .github/workflows/linux-einzeltest.yml
+          if [ "${{ matrix.arm }}" = red ]; then git checkout "$base" -- "$SOURCE"; fi
+          echo "arm:   ${{ matrix.arm }}"
+          echo "base:  $base"
+          echo "fix:   $fix"
+          echo "tests: $TESTS"
+          echo "changed against the fix:"
+          git diff --stat "$fix" -- core docs
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - run: cmake --build build --parallel --target $TARGETS
+      - name: Run the tests
+        run: |
+          rc=0
+          ctest --test-dir build -R "$TESTS" -E "^library_oracle_" --output-on-failure --no-tests=error 2>&1 | tee ctest.log || rc=$?
+          echo "ctest exit code: $rc"
+          if [ "${{ matrix.arm }}" = green ]; then exit "$rc"; fi
+          test "$rc" -ne 0
+          for name in $FAILING_TESTS; do grep -E "Test +#[0-9]+: $name .*[*]{3}" ctest.log; done
+          test "$(grep -cE 'Test +#[0-9]+: .*[*]{3}' ctest.log)" = 1
