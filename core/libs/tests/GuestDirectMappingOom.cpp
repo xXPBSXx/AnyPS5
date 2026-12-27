@@ -78,7 +78,7 @@ static bool Readable(const unsigned char* address) {
     return readable;
 }
 
-static void FailEveryAllocationOfAFixedRemap() {
+static int FailEveryAllocationOfAFixedRemap(bool named) {
     constexpr std::size_t page = 0x4000;
     constexpr std::size_t pages = 4;
     constexpr int readWrite = 3;
@@ -92,6 +92,7 @@ static void FailEveryAllocationOfAFixedRemap() {
         void* mapped = nullptr;
         Require(sceKernelMapDirectMemory(&mapped, page * pages, readWrite, 0, before, 0) == 0);
         auto* const base = static_cast<unsigned char*>(mapped);
+        if (!named) Require(sceKernelClearVirtualRangeName(base, page * pages) == 0);
         void* target = base + page;
         bool threw = false;
         failAt.store(failure, std::memory_order_relaxed);
@@ -113,10 +114,12 @@ static void FailEveryAllocationOfAFixedRemap() {
         if (everyAllocationWorked) break;
     }
     Require(failures > 0);
+    return failures;
 }
 
 int main() {
     FailEveryAllocation(false);
     FailEveryAllocation(true);
-    FailEveryAllocationOfAFixedRemap();
+    const int unnamedRemapFailures = FailEveryAllocationOfAFixedRemap(false);
+    Require(FailEveryAllocationOfAFixedRemap(true) == unnamedRemapFailures);
 }
