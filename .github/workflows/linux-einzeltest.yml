@@ -1,0 +1,164 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  SOURCE: core/libs/prx/libkernel/Time/Time.cpp
+  FAILING_TEST: guest_freebsd_clocks
+  TARGETS: guest_freebsd_clocks_tests guest_kernel_convert_time_tests guest_libc_internal_firmware_answers_tests
+  TESTS: ^(guest_freebsd_clocks|guest_kernel_convert_time|guest_libc_internal_firmware_answers)$
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [main, before, pr]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+          submodules: recursive
+      - name: Select the sources
+        run: |
+          fix=$(git rev-parse HEAD~1)
+          test "$(git diff --name-only "$fix" HEAD)" = .github/workflows/linux-einzeltest.yml
+          case "${{ matrix.arm }}" in
+            main) base=63486de41a6bcf1d3e6a3d0fdec48d48a39e3b2f ;;
+            before) base=f777a629cce54d2b92f7ef5bcbdae97eb553920c ;;
+            *) base=$fix ;;
+          esac
+          git checkout "$base" -- "$SOURCE"
+          echo "arm:   ${{ matrix.arm }}"
+          echo "base:  $base"
+          echo "fix:   $fix"
+          echo "tests: $TESTS"
+          echo "changed against the fix:"
+          git diff --stat "$fix" -- core docs
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build tzdata libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          dpkg-query -W tzdata
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Check the time zone data
+        run: |
+          offset() { TZ=$1 date -d "@$2" +%z; }
+          for zone in America/Sao_Paulo Europe/Berlin Asia/Kolkata Etc/UTC; do test -f "/usr/share/zoneinfo/$zone"; done
+          test "$(offset America/Sao_Paulo 1546300800)" = -0200
+          test "$(offset America/Sao_Paulo 1767225600)" = -0300
+          test "$(offset Europe/Berlin -647049600)" = +0200
+          test "$(offset Asia/Kolkata 0)" = +0530
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - run: cmake --build build --parallel --target $TARGETS
+      - name: Run the tests
+        run: |
+          rc=0
+          ctest --test-dir build -R "$TESTS" -E "^library_oracle_" --output-on-failure --no-tests=error 2>&1 | tee ctest.log || rc=$?
+          echo "ctest exit code: $rc"
+          if [ "${{ matrix.arm }}" != main ]; then exit "$rc"; fi
+          test "$rc" -ne 0
+          grep -F 'Require failed:' ctest.log
+          grep -E "Test +#[0-9]+: $FAILING_TEST .*[*]{3}" ctest.log
+      - name: Read and time the export
+        run: |
+          cat > probe.cpp <<'CPP'
+          #include <algorithm>
+          #include <chrono>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstdlib>
+          #include <dlfcn.h>
+          using Convert = int (*)(std::int64_t, std::int64_t*, void*, std::int32_t*);
+          using Clock = std::chrono::steady_clock;
+          static double Microseconds(Clock::time_point start) { return std::chrono::duration<double, std::micro>(Clock::now() - start).count(); }
+          int main(int, char** arguments) {
+              void* const module = dlopen(arguments[1], RTLD_NOW);
+              if (module == nullptr) { std::puts(dlerror()); return 1; }
+              const auto convert = reinterpret_cast<Convert>(dlsym(module, "sceKernelConvertUtcToLocaltime"));
+              if (convert == nullptr) { std::puts("export not found"); return 1; }
+              std::int64_t local = 0;
+              std::int32_t amount = 0;
+              char zone[16];
+              for (const char* name : {"America/Sao_Paulo", "Europe/Berlin", "Asia/Kolkata", "Etc/UTC"}) {
+                  setenv("TZ", name, 1);
+                  for (const std::int64_t utc : {std::int64_t{0}, std::int64_t{1767225600}, std::int64_t{2147483647}}) {
+                      if (convert(utc, &local, zone, &amount) != 0) return 1;
+                      std::printf("%-18s utc %10lld: last argument %d\n", name, static_cast<long long>(utc), amount);
+                  }
+              }
+              constexpr std::int64_t winter = 1768478400;
+              constexpr std::int64_t day = 86400;
+              constexpr int calls = 1000;
+              for (const char* name : {"Etc/UTC", "Asia/Kolkata", "Europe/Berlin"}) {
+                  setenv("TZ", name, 1);
+                  convert(winter - day, &local, zone, &amount);
+                  auto start = Clock::now();
+                  convert(winter, &local, zone, &amount);
+                  std::printf("%-18s first call of a day: %.2f us\n", name, Microseconds(start));
+                  for (const std::int64_t step : {std::int64_t{0}, day}) {
+                      double best = 1e9;
+                      for (int round = 0; round < 5; ++round) {
+                          start = Clock::now();
+                          for (int call = 0; call < calls; ++call) convert(winter + (call % 2) * step, &local, zone, &amount);
+                          best = std::min(best, Microseconds(start) / calls);
+                      }
+                      std::printf("%-18s %s: %.2f us per call (best of 5 x %d)\n", name, step == 0 ? "same day" : "two days in turn", best, calls);
+                  }
+              }
+          }
+          CPP
+          g++ -O2 -std=c++20 -o probe probe.cpp -ldl
+          ./probe "$(find build -name 'libkernel.prx' -path '*unpatched*' | head -1)"
+      - name: Change the time zone of the machine
+        run: |
+          cat > swap.cpp <<'CPP'
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstdlib>
+          #include <ctime>
+          #include <dlfcn.h>
+          #include <string>
+          using Convert = int (*)(std::int64_t, std::int64_t*, void*, std::int32_t*);
+          int main(int, char** arguments) {
+              void* const module = dlopen(arguments[1], RTLD_NOW);
+              if (module == nullptr) { std::puts(dlerror()); return 1; }
+              const auto convert = reinterpret_cast<Convert>(dlsym(module, "sceKernelConvertUtcToLocaltime"));
+              if (convert == nullptr) { std::puts("export not found"); return 1; }
+              const std::string original = std::getenv("TZ") == nullptr ? "(none)" : std::getenv("TZ");
+              std::printf("TZ after loading: %s\n", original.c_str());
+              int wrong = 0;
+              for (int round = 0; round < 4; ++round) {
+                  const bool london = round % 2 == 0;
+                  if (std::system((std::string("sudo ln -sfn /usr/share/zoneinfo/") + (london ? "Europe/London" : "Etc/UTC") + " /etc/localtime").c_str()) != 0) return 1;
+                  setenv("TZ", "EST5", 1);
+                  tzset();
+                  setenv("TZ", ":/etc/localtime", 1);
+                  std::int64_t local = 0;
+                  std::int64_t zone[2]{};
+                  std::int32_t amount = -1;
+                  if (convert(1768478400, &local, zone, &amount) != 0) return 1;
+                  const int expected = london ? 3600 : 0;
+                  wrong += amount != expected;
+                  std::printf("/etc/localtime %-13s: last argument %d, expected %d, first 8 bytes %lld\n", london ? "Europe/London" : "Etc/UTC", amount, expected, static_cast<long long>(zone[0]));
+              }
+              std::printf("wrong: %d of 4\n", wrong);
+          }
+          CPP
+          g++ -O2 -std=c++20 -include algorithm -o swap swap.cpp -ldl
+          env -u TZ ./swap "$(find build -name 'libkernel.prx' -path '*unpatched*' | head -1)"
