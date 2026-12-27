@@ -1,0 +1,76 @@
+name: Linux single tests
+on:
+  push:
+    branches: ['ci/linux-*']
+permissions:
+  contents: read
+env:
+  SOURCES: >-
+    core/libs/prx/libc/src/Mspace.cpp
+    core/libs/prx/libSceNpCommon/Runtime.cpp
+  NEW_TEST: mspace
+  TARGETS: ^(mspace|guest_libcxx_sort_unsigned|guest_np_cpp_web_api_intrusive_ptr|guest_np_common|guest_np_common_runtime|guest_np_common_heap_guest_pointer|guest_np_signaling_offline)_tests$
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [red, green]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: recursive
+      - name: Select the sources
+        run: |
+          base=$(git rev-parse HEAD~2)
+          fix=$(git rev-parse HEAD~1)
+          test "$(git diff --name-only "$fix" HEAD)" = .github/workflows/linux-einzeltest.yml
+          if [ "${{ matrix.arm }}" = red ]; then git checkout "$base" -- $SOURCES; fi
+          echo "arm:   ${{ matrix.arm }}"
+          echo "base:  $base"
+          echo "fix:   $fix"
+          echo "tests: $NEW_TEST and the tests built from $TARGETS"
+          echo "changed against the fix:"
+          git diff --stat "$fix" -- core docs
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libx11-dev libxext-dev libxrandr-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libegl-dev libdecor-0-dev
+          gcc --version | head -1
+          cmake --version | head -1
+          grep -m1 '^model name' /proc/cpuinfo
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Build the tests that use mspace statistics
+        run: |
+          targets=$(ninja -C build -t targets all | sed -nE 's/^([A-Za-z0-9_]+): phony.*/\1/p' | grep -E "$TARGETS" | sort -u)
+          grep -qx mspace_tests <<< "$targets"
+          echo "$targets"
+          cmake --build build --parallel --target $targets
+      - name: Run the new test
+        run: |
+          rc=0
+          ctest --test-dir build -R "^$NEW_TEST\$" --output-on-failure --no-tests=error 2>&1 | tee new.log || rc=$?
+          echo "ctest exit code: $rc"
+          if [ "${{ matrix.arm }}" = green ]; then exit "$rc"; fi
+          test "$rc" -ne 0
+          grep -F 'Mspace check failed' new.log
+      - name: Run the other tests of the same programs
+        if: matrix.arm == 'green'
+        run: |
+          targets=$(ninja -C build -t targets all | sed -nE 's/^([A-Za-z0-9_]+): phony.*/\1/p' | grep -E "$TARGETS" | sort -u)
+          tests=$(ctest --test-dir build --show-only=json-v1 | jq -r --arg t "$targets" '($t | split("\n")) as $p | .tests[] | select(.command != null) | select(any(.command[]; split("/") | last | IN($p[]))) | .name' | grep -v '^library_oracle_' | sort -u)
+          test -n "$tests"
+          ctest --test-dir build -R "^($(paste -sd'|' <<< "$tests"))\$" --output-on-failure --no-tests=error
