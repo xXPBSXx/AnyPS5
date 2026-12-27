@@ -1,0 +1,7 @@
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test_executable(unwind_without_operator_new_tests ${LIBS_INCLUDE_DIR}/prx/libc/tests/UnwindWithoutOperatorNew.cpp)
+    target_include_directories(unwind_without_operator_new_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_link_libraries(unwind_without_operator_new_tests PRIVATE libc)
+    add_test(NAME unwind_without_operator_new COMMAND unwind_without_operator_new_tests)
+    set_tests_properties(unwind_without_operator_new PROPERTIES TIMEOUT 20)
+endif()

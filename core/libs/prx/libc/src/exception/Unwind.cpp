@@ -21,11 +21,13 @@
 #endif
 #if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 35))
 #define LIBC_UNWIND_FIND_OBJECT 1
+#include <array>
+#include <cstdlib>
 #include <dlfcn.h>
-#include <map>
+#include <memory>
 #include <mutex>
-#include <tuple>
-#include <utility>
+#include <new>
+#include <span>
 #endif
 #ifdef __APPLE__
 #include <cstring>
@@ -213,14 +215,20 @@ int FindFrame(dl_phdr_info* info, std::size_t, void* argument) {
 struct LoadSegment { Word start; Word size; };
 
 struct ObjectBases {
+    const Byte* header {};
+    const void* mapStart {};
+    const void* mapEnd {};
     Word text {};
     Word data {};
-    std::vector<LoadSegment> loads;
+    std::size_t loadCount {};
+    ObjectBases* next {};
+
+    std::span<const LoadSegment> Loads() const { return {reinterpret_cast<const LoadSegment*>(this + 1), loadCount}; }
 };
 
 struct ObjectProbe {
     Lookup lookup;
-    std::vector<LoadSegment> loads;
+    ObjectBases* object;
 };
 
 int CollectLoads(dl_phdr_info* info, std::size_t size, void* argument) {
@@ -232,25 +240,34 @@ int CollectLoads(dl_phdr_info* info, std::size_t size, void* argument) {
         if (ph.p_type == PT_LOAD && probe.lookup.pc >= start && probe.lookup.pc - start < ph.p_memsz) contains = true;
     }
     if (!contains) return 0;
+    std::size_t count = 0;
+    for (unsigned i = 0; i < info->dlpi_phnum; ++i) count += info->dlpi_phdr[i].p_type == PT_LOAD;
+    void* const storage = std::malloc(sizeof(ObjectBases) + count * sizeof(LoadSegment));
+    if (!storage) return 1;
+    probe.object = std::construct_at(static_cast<ObjectBases*>(storage));
+    auto* load = reinterpret_cast<LoadSegment*>(probe.object + 1);
     for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
         const auto& ph = info->dlpi_phdr[i];
-        if (ph.p_type == PT_LOAD) probe.loads.push_back({Word(info->dlpi_addr + ph.p_vaddr), Word(ph.p_memsz)});
+        if (ph.p_type == PT_LOAD) std::construct_at(load++, LoadSegment {Word(info->dlpi_addr + ph.p_vaddr), Word(ph.p_memsz)});
     }
+    probe.object->loadCount = count;
     FindFrame(info, size, &probe.lookup);
+    probe.object->text = probe.lookup.text;
+    probe.object->data = probe.lookup.data;
     return 1;
 }
 
 void SetBases(Lookup& query, const ObjectBases& bases) {
     query.text = bases.text;
     query.data = bases.data;
-    for (const auto& load : bases.loads)
+    for (const auto& load : bases.Loads())
         if (query.pc >= load.start && query.pc - load.start < load.size) query.segment = load.start;
 }
 
 void LookupInObject(const Byte* header, const ObjectBases& bases, Lookup& query) {
     const Byte* headerEnd = nullptr;
     const Word headerAddr = Word(header);
-    for (const auto& load : bases.loads) {
+    for (const auto& load : bases.Loads()) {
         if (headerAddr >= load.start && headerAddr - load.start < load.size) {
             headerEnd = reinterpret_cast<const Byte*>(load.start + load.size);
             break;
@@ -265,7 +282,7 @@ void LookupInObject(const Byte* header, const ObjectBases& bases, Lookup& query)
         return;
     }
     const Word fdeAddr = Word(query.fde);
-    for (const auto& load : bases.loads) {
+    for (const auto& load : bases.Loads()) {
         if (fdeAddr >= load.start && fdeAddr - load.start < load.size) {
             query.fdeBegin = reinterpret_cast<const Byte*>(load.start);
             query.fdeEnd = reinterpret_cast<const Byte*>(load.start + load.size);
@@ -286,26 +303,38 @@ bool FindFrameFast(Lookup& query) {
     if (_dl_find_object(reinterpret_cast<void*>(query.pc), &object) != 0 || object.dlfo_eh_frame == nullptr) return false;
     const auto* header = static_cast<const Byte*>(object.dlfo_eh_frame);
     if (header[0] != 1) return false;
-    static std::mutex& mutex = *new std::mutex();
-    static auto& bases = *new std::map<std::tuple<const Byte*, const void*, const void*>, ObjectBases>();
-    const std::tuple key {header, static_cast<const void*>(object.dlfo_map_start), static_cast<const void*>(object.dlfo_map_end)};
+    static constinit std::mutex mutex;
+    static constinit std::array<ObjectBases*, 256> buckets {};
+    auto& bucket = buckets[((Word(header) >> 12) ^ (Word(header) >> 20)) % buckets.size()];
+    const auto find = [&]() -> const ObjectBases* {
+        for (const auto* entry = bucket; entry; entry = entry->next)
+            if (entry->header == header && entry->mapStart == object.dlfo_map_start && entry->mapEnd == object.dlfo_map_end) return entry;
+        return nullptr;
+    };
+    const ObjectBases* known = nullptr;
     {
         std::lock_guard lock(mutex);
-        auto found = bases.find(key);
-        if (found != bases.end()) {
-            SetBases(query, found->second);
-            LookupInObject(header, found->second, query);
-            return true;
+        known = find();
+    }
+    if (!known) {
+        ObjectProbe probe {Lookup {query.pc}, nullptr};
+        dl_iterate_phdr(CollectLoads, &probe);
+        if (!probe.object) return false;
+        probe.object->header = header;
+        probe.object->mapStart = object.dlfo_map_start;
+        probe.object->mapEnd = object.dlfo_map_end;
+        std::lock_guard lock(mutex);
+        known = find();
+        if (known) {
+            std::free(probe.object);
+        } else {
+            probe.object->next = bucket;
+            bucket = probe.object;
+            known = probe.object;
         }
     }
-    ObjectProbe probe {Lookup {query.pc}, {}};
-    dl_iterate_phdr(CollectLoads, &probe);
-    {
-        std::lock_guard lock(mutex);
-        const auto found = bases.emplace(key, ObjectBases {probe.lookup.text, probe.lookup.data, std::move(probe.loads)}).first;
-        SetBases(query, found->second);
-        LookupInObject(header, found->second, query);
-    }
+    SetBases(query, *known);
+    LookupInObject(header, *known, query);
     return true;
 }
 #endif
