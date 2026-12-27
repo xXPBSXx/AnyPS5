@@ -39,6 +39,7 @@ class FormatArguments {
     VaList args;
     std::vector<std::array<unsigned char, 16>> numbered;
     size_t position = 1;
+    size_t selected = 0;
 
 public:
     explicit FormatArguments(const void* source) {
@@ -55,7 +56,12 @@ public:
         }
     }
 
-    void Seek(size_t index) { position = index; }
+    void Select(size_t index) { selected = index == 0 ? 0 : position + index - 1; }
+
+    template<class T> T Star(size_t index) {
+        if (index != 0) return At<T>(position + index - 1);
+        return numbered.empty() ? Fetch<T>() : At<T>(position++);
+    }
 
     template<class T> T At(size_t index) {
         if (index == 0 || index > numbered.size()) throw std::out_of_range("Format argument position out of range");
@@ -65,7 +71,8 @@ public:
     }
 
     template<class T> T Next() {
-        return numbered.empty() ? Fetch<T>() : At<T>(position++);
+        if (numbered.empty()) return Fetch<T>();
+        return At<T>(selected != 0 ? selected : position++);
     }
 
 private:
@@ -714,23 +721,23 @@ inline std::vector<ArgumentClass> NumberedArgumentClasses(const char* format, bo
             ++format;
             continue;
         }
-        if (const size_t position = ArgumentPosition(format)) {
-            next = position;
-            numbered = true;
-        }
+        const size_t position = ArgumentPosition(format);
+        const size_t selected = position == 0 ? 0 : next + position - 1;
+        numbered |= position != 0;
+        const auto takeValue = [&](ArgumentClass type) { take(selected != 0 ? selected : next++, type); };
         while (*format && std::strchr("-+ #0123456789.*", *format)) {
             if (*format++ != '*') continue;
-            const size_t position = ArgumentPosition(format);
-            if (position) numbered = true;
-            take(position ? position : next++, ArgumentClass::Integer);
+            const size_t star = ArgumentPosition(format);
+            numbered |= star != 0;
+            take(star != 0 ? next + star - 1 : next++, ArgumentClass::Integer);
         }
         bool longDouble = false;
         while (*format && std::strchr("hljztL", *format)) longDouble = *format++ == 'L';
         const char conversion = *format;
         if (!conversion) break;
         ++format;
-        if (std::strchr("aAeEfFgG", conversion)) take(next++, longDouble ? ArgumentClass::LongDouble : ArgumentClass::Double);
-        else if (std::strchr(wide ? "diouxXcspn" : "diouxXcsSpn", conversion)) take(next++, ArgumentClass::Integer);
+        if (std::strchr("aAeEfFgG", conversion)) takeValue(longDouble ? ArgumentClass::LongDouble : ArgumentClass::Double);
+        else if (std::strchr(wide ? "diouxXcspn" : "diouxXcsSpn", conversion)) takeValue(ArgumentClass::Integer);
     }
     if (!numbered) classes.clear();
     return classes;
@@ -742,10 +749,7 @@ inline int FormatWindows(char* buffer, size_t size, const char* format, const vo
     FormatArguments args(source);
     args.Number(NumberedArgumentClasses(format));
     FormatOutput output(buffer, size, complete);
-    const auto star = [&] {
-        const size_t position = ArgumentPosition(format);
-        return position ? args.At<int>(position) : args.Next<int>();
-    };
+    const auto star = [&] { return args.Star<int>(ArgumentPosition(format)); };
     while (*format) {
         const char* literal = format;
         while (*format && *format != '%') ++format;
@@ -756,7 +760,7 @@ inline int FormatWindows(char* buffer, size_t size, const char* format, const vo
             output.Append(format++, 1);
             continue;
         }
-        if (const size_t position = ArgumentPosition(format)) args.Seek(position);
+        args.Select(ArgumentPosition(format));
         std::string spec = "%";
         for (; *format && std::strchr("-+ #0", *format); ++format) spec += *format;
         if (*format == '*') {

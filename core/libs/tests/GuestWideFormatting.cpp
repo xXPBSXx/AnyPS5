@@ -174,8 +174,28 @@ static void CheckPositional() {
         "swprintf positional wide strings");
     Require(swprintf_nid_postfix(buffer, 32, u"[%1$*2$d|%3$.*2$f]", 7, 2, 2.5) == 9 && buffer == std::u16string(u"[ 7|2.50]"),
         "swprintf positional width and precision");
-    Require(swprintf_nid_postfix(buffer, 32, u"%1$Lg %2$d %d", 0.5L, 3, 9) == 7 && buffer == std::u16string(u"0.5 3 9"),
-        "swprintf positional long double and the next argument");
+    Require(swprintf_nid_postfix(buffer, 32, u"%1$Lg %2$d", 0.5L, 3) == 5 && buffer == std::u16string(u"0.5 3"),
+        "swprintf positional long double");
+    const struct { const char16_t* format; const char16_t* expected; } mixed[] = {
+        {u"%2$d %1$d %d", u"2 1 1"},
+        {u"%2$d %1$d %d %d", u"2 1 1 2"},
+        {u"%2$d %d", u"2 1"},
+        {u"%2$d %d %d", u"2 1 2"},
+        {u"%3$d %d %d", u"3 1 2"},
+        {u"%4$d %d %d", u"4 1 2"},
+        {u"%d %2$d %d", u"1 3 2"},
+        {u"%d %d %1$d %d", u"1 2 3 3"},
+        {u"%d %3$d %d", u"1 4 2"},
+        {u"%1$d %d", u"1 1"},
+        {u"%1$d %1$d %d", u"1 1 1"},
+        {u"%2$d %*d", u"2 2"},
+        {u"%2$d %.*d", u"2 2"},
+    };
+    for (const auto& entry : mixed) {
+        const std::u16string expected = entry.expected;
+        Require(swprintf_nid_postfix(buffer, 32, entry.format, 1, 2, 3, 4, 5, 6, 7, 8) == static_cast<int>(expected.size()) && buffer == expected,
+            "swprintf mixed numbered and unnumbered conversions");
+    }
     Require(snwprintf_s_nid_postfix(buffer, 32, u"%2$s%1$lc", 0x20ac, "\xc3\xa9") == 2 && buffer == std::u16string(u"\u00e9\u20ac"),
         "snwprintf_s positional arguments");
 }
@@ -390,7 +410,7 @@ static void CheckSwprintf() {
     Require(swprintf_nid_postfix(wide, 16, u"[%q][%5q]") == 11 && wide == std::u16string(u"[%q][   %q]"), "swprintf prints an unknown conversion");
     char16_t letters[32];
     Require(swprintf_nid_postfix(letters, 32, u"%C|%5C|%hC|%S|%-3S|%lS%d", 7) == 22 && letters == std::u16string(u"%C|   %C|%C|%S|%S |%S7"), "swprintf prints %C and %S as unknown conversions");
-    Require(swprintf_nid_postfix(letters, 32, u"%2$d %S %f", 1, 2, 3.5) == 13 && letters == std::u16string(u"2 %S 3.500000"), "positional %S takes no argument");
+    Require(swprintf_nid_postfix(letters, 32, u"%2$d %S %d", 1, 2) == 6 && letters == std::u16string(u"2 %S 1"), "positional %S takes no argument");
     for (const char16_t* format : {u"%99999999999d", u"%.99999999999d", u"%4294967296s", u"%.4294967296s", u"%2147483648ls", u"%.2147483648ls"}) {
         wide[0] = u'x';
         Require(swprintf_nid_postfix(wide, 16, format, 7, u"a") < 0 && wide[0] == 0, "swprintf width or precision beyond int");

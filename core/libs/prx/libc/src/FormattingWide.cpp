@@ -210,15 +210,12 @@ void FormatWideHostInto(std::u16string& out, const char16_t* format, VaList* sou
         format = start + (cursor - ascii.c_str());
         return found;
     };
-    const auto star = [&] {
-        const std::size_t found = position();
-        return found ? args.At<int>(found) : args.Next<int>();
-    };
+    const auto star = [&] { return args.Star<int>(position()); };
     while (*format) {
         if (*format != u'%') { out.push_back(*format++); continue; }
         ++format;
         if (*format == u'%') { out.push_back(*format++); continue; }
-        if (const std::size_t found = position()) args.Seek(found);
+        args.Select(position());
         std::string spec = "%";
         bool left = false;
         int width = 0;
