@@ -4,21 +4,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
 static void Require(bool condition, const char* message = "File lock check failed") {
     if (!condition) throw std::runtime_error(message);
-}
-
-static void ExpectInvalidArgument(const std::function<void()>& func) {
-    try {
-        func();
-        Require(false, "Expected std::invalid_argument was not thrown");
-    } catch (const std::invalid_argument&) {
-    }
 }
 
 static std::filesystem::path UniqueTempFile(const char* tag) {
@@ -29,8 +20,8 @@ static std::filesystem::path UniqueTempFile(const char* tag) {
 }
 
 int main() {
-    ExpectInvalidArgument([] { _Lockfilelock_nid_postfix(nullptr); });
-    ExpectInvalidArgument([] { _Unlockfilelock_nid_postfix(nullptr); });
+    _Lockfilelock_nid_postfix(nullptr);
+    _Unlockfilelock_nid_postfix(nullptr);
 
     const auto pathA = UniqueTempFile("a");
     const auto pathB = UniqueTempFile("b");

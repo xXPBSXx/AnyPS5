@@ -115,6 +115,7 @@ int APS5_VABI fwide_nid_postfix(FileStream* stream, int mode) {
 }
 
 static int GetCharacter(FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("fgetc_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     if (stream && stream->IsRandomDevice()) {
@@ -228,6 +229,7 @@ std::int32_t APS5_VABI ungetwc_nid_postfix(std::int32_t value, FileStream* strea
 }
 int APS5_VABI getc_nid_postfix(FileStream* stream) { return fgetc_nid_postfix(stream); }
 int APS5_VABI getc_unlocked_nid_postfix(FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("getc_unlocked_nid_postfix");
     if (stream && !stream->IsOpen()) { errno = 9; return -1; }
     if (stream && stream->IsRandomDevice()) {
         stream->Orientation(-1);
@@ -367,6 +369,7 @@ std::int32_t APS5_VABI getwc_nid_postfix(FileStream* stream) { return fgetwc_nid
 std::int32_t APS5_VABI getwchar_nid_postfix() { return fgetwc_nid_postfix(__stdinp_nid_postfix); }
 int APS5_VABI getchar_unlocked_nid_postfix() { return getc_unlocked_nid_postfix(__stdinp_nid_postfix); }
 int APS5_VABI fputc_nid_no_patch(int value, FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("fputc_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) return -1;
     auto* native = GetStreamHandle(stream);
@@ -388,6 +391,7 @@ int APS5_VABI fputc_nid_postfix(int value, FileStream* stream) {
 }
 int APS5_VABI putc_nid_postfix(int value, FileStream* stream) { return fputc_nid_postfix(value, stream); }
 int APS5_VABI putc_unlocked_nid_postfix(int value, FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("putc_unlocked_nid_postfix");
     if (stream && !stream->IsOpen()) { errno = 9; return -1; }
     auto* native = GetStreamHandle(stream);
     if (!stream->SwitchToWritingUnlocked()) return -1;
@@ -414,6 +418,7 @@ int APS5_VABI putchar_nid_postfix(int value) {
 }
 int APS5_VABI putchar_unlocked_nid_postfix(int value) { return putc_unlocked_nid_postfix(value, __stdoutp_nid_postfix); }
 int APS5_VABI ungetc_nid_no_patch(int value, FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("ungetc_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     if (value != EOF && stream && !stream->OpenForReading()) return -1;
@@ -436,6 +441,7 @@ int APS5_VABI ungetc_nid_postfix(int value, FileStream* stream) {
 }
 char* APS5_VABI fgets_nid_no_patch(char* buffer, int size, FileStream* stream) {
     if (size < 2) return nullptr;
+    if (!stream) GuestFault_nid_no_patch("fgets_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return nullptr; }
     if (stream) stream->Orientation(-1);
@@ -457,6 +463,7 @@ char* APS5_VABI fgets_nid_postfix(char* buffer, int size, FileStream* stream) {
 }
 int APS5_VABI feof_nid_no_patch(FileStream* stream) {
     const FileStreamOperation_nid_no_patch operation(stream);
+    if (!operation.Valid() && !GuestStreamReadable_nid_no_patch(stream)) GuestFault_nid_no_patch("feof_nid_postfix");
     operation.Require("feof_nid_postfix");
     stream->RefreshStatus();
     return (stream->GuestState().flags & 0x20) != 0;
@@ -466,7 +473,9 @@ int APS5_VABI feof_nid_postfix(FileStream* stream) {
     return feof_nid_no_patch(stream);
 }
 int APS5_VABI ferror_nid_no_patch(FileStream* stream) {
+    if (!stream) return 0;
     const FileStreamOperation_nid_no_patch operation(stream);
+    if (!operation.Valid() && !GuestStreamReadable_nid_no_patch(stream)) GuestFault_nid_no_patch("ferror_nid_postfix");
     operation.Require("ferror_nid_postfix");
     stream->RefreshStatus();
     return (stream->GuestState().flags & 0x40) != 0;
@@ -476,17 +485,25 @@ int APS5_VABI ferror_nid_postfix(FileStream* stream) {
     return ferror_nid_no_patch(stream);
 }
 
+static bool InLowestPages(const FileStream* stream) {
+    return reinterpret_cast<std::uintptr_t>(stream) < 0x10000;
+}
+
 int APS5_VABI feof_unlocked_nid_postfix(FileStream* stream) {
+    if (InLowestPages(stream)) GuestFault_nid_no_patch("feof_unlocked_nid_postfix");
     stream->RefreshUnlockedStatus();
     return (stream->GuestState().flags & 0x20) != 0;
 }
 
 int APS5_VABI ferror_unlocked_nid_postfix(FileStream* stream) {
+    if (!stream) return 0;
+    if (InLowestPages(stream)) GuestFault_nid_no_patch("ferror_unlocked_nid_postfix");
     stream->RefreshUnlockedStatus();
     return (stream->GuestState().flags & 0x40) != 0;
 }
 void APS5_VABI clearerr_nid_postfix(FileStream* stream) {
     const FileStreamOperation_nid_no_patch operation(stream);
+    if (!operation.Valid() && !GuestStreamReadable_nid_no_patch(stream)) GuestFault_nid_no_patch("clearerr_nid_postfix");
     operation.Require(__func__);
     stream->ClearError();
 }
@@ -501,15 +518,19 @@ static int StreamDescriptor(FileStream* stream) {
     return descriptor;
 }
 int APS5_VABI fileno_nid_postfix(FileStream* stream) {
+    if (!stream) return -1;
     const FileStreamOperation_nid_no_patch operation(stream);
-    if (stream && !operation.Valid()) { errno = 9; return -1; }
+    if (!operation.Valid()) { errno = 9; return -1; }
     return StreamDescriptor(stream);
 }
 void APS5_VABI clearerr_unlocked_nid_postfix(FileStream* stream) {
+    if (InLowestPages(stream)) GuestFault_nid_no_patch("clearerr_unlocked_nid_postfix");
     stream->ClearError();
 }
 int APS5_VABI fileno_unlocked_nid_postfix(FileStream* stream) {
-    if (stream == nullptr || !stream->IsOpen()) return -1;
+    if (stream == nullptr) return -1;
+    if (InLowestPages(stream)) GuestFault_nid_no_patch("fileno_unlocked_nid_postfix");
+    if (!stream->IsOpen()) return -1;
     return StreamDescriptor(stream);
 }
 [[noreturn]] char* APS5_VABI fgetln_nid_postfix(FileStream*, std::size_t*) {
@@ -525,6 +546,7 @@ int APS5_VABI setvbuf_nid_no_patch(FileStream* stream, char* buffer, int mode, s
         buffer = nullptr;
         size = BUFSIZ;
     }
+    if (!stream) GuestFault_nid_no_patch("setvbuf_nid_postfix");
     auto* handle = GetStreamHandle(stream);
 #ifdef _WIN32
     if (handle == __acrt_iob_func(1) && KeepHostStandardOutput_nid_no_patch() < 0) return -1;

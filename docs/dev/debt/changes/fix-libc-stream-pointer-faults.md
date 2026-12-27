@@ -1,0 +1,13 @@
+# libc
+
+## change [fgetpos and fsetpos]
+
+- [fgetpos and fsetpos](../../../core/libs/prx/libc/src/FileAndHeap.cpp) (libc) - known difference: a PS5 (firmware 11.60, payload process) stores 24 bytes in `fgetpos`, on a fresh byte stream the offset in the first 8 and zeros in the other 16. Only the 8-byte offset is stored here, and a conversion state is neither stored nor restored. What the 16 bytes hold after wide reads, and whether `fsetpos` reads them, was not measured. A null position is accepted there and here: `fgetpos` returns the offset and `fsetpos` seeks to 0. This was measured at offset 3 only; for an offset that does not fit in an `int`, the low 32 bits are returned here, and the console's answer is unknown.
+
+## change [ftrylockfile]
+
+- [ftrylockfile](../../../core/libs/prx/libc/src/RuntimeSupport.cpp) (libc) - tries the host CRT stream lock that `flockfile`, `funlockfile` and each locking host stdio call take, so it returns -1 while another thread holds it and 0 when it acquires it or already owns it (recursively), as FreeBSD 11 [`_ftrylockfile`](https://github.com/freebsd/freebsd-src/blob/8c639945a44588f6cfdddfb057bb5aad88735da0/lib/libc/stdio/_flock_stub.c#L89-L104) does. A libc export holds the lock only for each host call it makes, not across several or while it updates the guest `FILE` prefix. UCRT has no try variant of `_lock_file`, so Windows calls `TryEnterCriticalSection` on the `CRITICAL_SECTION` that `_lock_file` enters, found through the private UCRT stream layout (Windows SDK 10.0.19041 to 10.0.26100); a change of that layout breaks it. A null stream returns 0, as on a PS5 (firmware 11.60). A closed stream throws; the console was not asked.
+
+## add Unknown function info
+
+- [stdio functions with an unusable stream or buffer](../../../core/libs/prx/libc/src/StandardStreams.cpp) (libc) - a PS5 (firmware 11.60, payload process) faults on a stream at `0x10` in every function measured. Here `feof`, `ferror`, `clearerr`, `_Lockfilelock`, `flockfile` and `ftrylockfile` fault too; `feof_unlocked`, `ferror_unlocked`, `clearerr_unlocked` and `fileno_unlocked` do so below `0x10000` only and otherwise crash the host. `getc_unlocked`, `putc_unlocked`, `_Unlockfilelock` and `funlockfile` crash the host, and the others return their error value. `fgets` with data to read faults there on a null or `0x10` buffer, and at the end of the file returns null, `errno` untouched. Here `0x10` crashes the host, and on Windows null returns null with `errno` 22. A fault is stricter than an error value; no title is known to need either. Zeroed memory gives 0 from `feof`, `ferror` and `fileno` there; here the first two throw and `fileno` returns -1. Closed streams were not measured.

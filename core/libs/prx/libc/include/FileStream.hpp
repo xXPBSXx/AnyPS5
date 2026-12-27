@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <type_traits>
+#include "prx/libc/include/General.hpp"
 #ifdef _WIN32
 #include <io.h>
 #include <sys/stat.h>
@@ -920,6 +921,11 @@ public:
     }
 };
 static_assert(std::is_standard_layout_v<FileStream>);
+
+inline bool GuestStreamReadable_nid_no_patch(const FileStream* stream) {
+    GuestFilePrefix prefix{};
+    return GuestCopyIn_nid_no_patch(&prefix, stream, sizeof(prefix));
+}
 
 inline std::FILE* GetStreamHandle(FileStream* stream) {
     if (!stream) throw std::runtime_error("FileStream: null stream");

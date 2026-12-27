@@ -1484,6 +1484,7 @@ int APS5_VABI fseeko_nid_postfix(FileStream* stream, std::int64_t offset, int or
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     if (origin != SEEK_SET && origin != SEEK_CUR && origin != SEEK_END) { errno = 22; return -1; }
+    if (!stream && (origin != SEEK_SET || offset != -1)) GuestFault_nid_no_patch("fseeko_nid_postfix");
     if (origin == SEEK_SET && offset == -1) return -1;
 #ifdef _WIN32
     auto* native = GetNativeStream(stream);
@@ -1506,6 +1507,7 @@ int APS5_VABI fseeko_nid_postfix(FileStream* stream, std::int64_t offset, int or
 }
 
 std::int64_t APS5_VABI ftello_nid_postfix(FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("ftello_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
 #ifdef _WIN32
@@ -1537,13 +1539,13 @@ std::int64_t APS5_VABI ftell_nid_postfix(FileStream* stream) {
 }
 
 int APS5_VABI fgetpos_nid_no_patch(FileStream* stream, std::int64_t* position) {
-    if (!position) throw std::invalid_argument("fgetpos: null position");
+    if (!position) return static_cast<int>(ftello_nid_postfix(stream));
     const int savedErrno = errno;
     std::int64_t current = 0;
     if (!GuestCopyIn_nid_no_patch(&current, position, sizeof(current)) ||
         !GuestCopyOut_nid_no_patch(position, &current, sizeof(current))) {
         errno = savedErrno;
-        throw std::invalid_argument("fgetpos: unwritable position");
+        GuestFault_nid_no_patch("fgetpos_nid_postfix");
     }
     errno = savedErrno;
     const auto result = ftello_nid_postfix(stream);
@@ -1551,7 +1553,7 @@ int APS5_VABI fgetpos_nid_no_patch(FileStream* stream, std::int64_t* position) {
     const int ftellErrno = errno;
     if (!GuestCopyOut_nid_no_patch(position, &result, sizeof(result))) {
         errno = ftellErrno;
-        throw std::invalid_argument("fgetpos: unwritable position");
+        GuestFault_nid_no_patch("fgetpos_nid_postfix");
     }
     errno = ftellErrno;
     return 0;
@@ -1563,12 +1565,12 @@ int APS5_VABI fgetpos_nid_postfix(FileStream* stream, std::int64_t* position) {
 }
 
 int APS5_VABI fsetpos_nid_no_patch(FileStream* stream, const std::int64_t* position) {
-    if (!position) throw std::invalid_argument("fsetpos: null position");
+    if (!position) return fseeko_nid_postfix(stream, 0, SEEK_SET);
     const int savedErrno = errno;
     std::int64_t target = 0;
     if (!GuestCopyIn_nid_no_patch(&target, position, sizeof(target))) {
         errno = savedErrno;
-        throw std::invalid_argument("fsetpos: unreadable position");
+        GuestFault_nid_no_patch("fsetpos_nid_postfix");
     }
     errno = savedErrno;
     return fseeko_nid_postfix(stream, target, SEEK_SET);
@@ -1606,6 +1608,7 @@ extern "C" int LibcSetFilePosition_nid_no_patch(FileStream* stream, const std::i
 }
 
 void APS5_VABI rewind_nid_postfix(FileStream* stream) {
+    if (!stream) GuestFault_nid_no_patch("rewind_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Valid()) { errno = 9; return; }
     const int saved = errno;
@@ -1656,7 +1659,7 @@ static std::string CopyFputsGuestText(const char* str, char first) {
 }
 
 int APS5_VABI fputs_nid_postfix(const char* str, FileStream* stream) {
-    if (!str) GuestFault_nid_no_patch(__func__);
+    if (!str || !stream) GuestFault_nid_no_patch(__func__);
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) return -1;
     auto* native = GetStreamHandle(stream);

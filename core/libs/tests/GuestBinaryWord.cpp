@@ -86,7 +86,7 @@ void CheckErrors(const char* path) {
     Require(putw_nid_postfix(1, &closed) == -1 && errno == 9, "closed write reports EBADF");
     bool readThrew = false, writeThrew = false;
     try { getw_nid_postfix(nullptr); } catch (const std::runtime_error&) { readThrew = true; }
-    try { putw_nid_postfix(1, nullptr); } catch (const std::invalid_argument&) { writeThrew = true; }
+    try { putw_nid_postfix(1, nullptr); } catch (const std::runtime_error&) { writeThrew = true; }
     Require(readThrew && writeThrew, "null streams throw");
 }
 

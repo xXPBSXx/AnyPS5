@@ -266,9 +266,7 @@ static void CheckTryLock() {
     bool threw = false;
     try { ftrylockfile_nid_postfix(&stream); } catch (const std::runtime_error&) { threw = true; }
     Require(threw);
-    threw = false;
-    try { ftrylockfile_nid_postfix(nullptr); } catch (const std::invalid_argument&) { threw = true; }
-    Require(threw);
+    Require(ftrylockfile_nid_postfix(nullptr) == 0);
 }
 
 static void CheckUnlockedStreamLock(bool write, int (APS5_VABI *query)(FileStream*) = nullptr) {

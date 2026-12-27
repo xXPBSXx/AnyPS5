@@ -863,6 +863,7 @@ static int WriteFormatted(const std::string& text, int count, std::FILE* native)
 }
 
 int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaList* args) {
+    if (!stream) GuestFault_nid_no_patch("vfprintf_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     auto* native = GetStreamHandle(stream);
@@ -902,6 +903,7 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
 }
 
 int APS5_VABI fprintf_nid_postfix(FileStream* stream, const char* format, ...) {
+    if (!stream) GuestFault_nid_no_patch("fprintf_nid_postfix");
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) {
         errno = 22;
@@ -924,6 +926,7 @@ int APS5_VABI fprintf_nid_postfix(FileStream* stream, const char* format, ...) {
 }
 
 int APS5_VABI fscanf_nid_postfix(FileStream* stream, const char* format, ...) {
+    if (!stream) GuestFault_nid_no_patch("fscanf_nid_postfix");
     std::string quadHead;
     format = CutAtQuadScanDirective(format, quadHead);
 #ifndef _WIN32

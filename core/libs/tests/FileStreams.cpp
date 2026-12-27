@@ -404,16 +404,6 @@ static void CheckWriteFlushErrno(const std::string& base) {
 }
 
 template<typename TAction>
-static void ExpectException(TAction action) {
-    try {
-        action();
-    } catch (const std::runtime_error&) {
-        return;
-    }
-    throw std::runtime_error("Expected a stream exception");
-}
-
-template<typename TAction>
 static void ExpectFault(TAction action, std::string_view exportName) {
     errno = 71;
     bool faulted = false;
@@ -3002,7 +2992,7 @@ int main(int argc, char** argv) {
     Require(fseek_nid_postfix(stream, 0, -1) == -1);
     Require(errno == EINVAL);
     Require(fclose_nid_postfix(stream) == 0);
-    ExpectException([] { fputs_nid_postfix("invalid stream", nullptr); });
+    ExpectFault([] { fputs_nid_postfix("invalid stream", nullptr); }, "fputs_nid_postfix");
     errno = 777;
     Require(fopen_nid_postfix(nullptr, "r") == nullptr && errno == 777);
     ExpectFault([] { fopen_nid_postfix("file", nullptr); }, "fopen_nid_postfix");

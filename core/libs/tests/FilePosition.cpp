@@ -231,14 +231,14 @@ int main() {
     bool threw = false;
     try {
         fgetpos_nid_postfix(&probe, unmapped);
-    } catch (const std::invalid_argument&) {
+    } catch (const std::runtime_error&) {
         threw = true;
     }
     Require(threw);
     threw = false;
     try {
         fsetpos_nid_postfix(&probe, unmapped);
-    } catch (const std::invalid_argument&) {
+    } catch (const std::runtime_error&) {
         threw = true;
     }
     Require(threw);

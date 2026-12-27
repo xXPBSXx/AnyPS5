@@ -355,8 +355,9 @@ int CloseNativeReleasingExplicitLocks_nid_no_patch(std::FILE* native) {
 }
 
 void APS5_VABI _Lockfilelock_nid_no_patch(FileStream* stream) {
-    if (stream == nullptr) throw std::invalid_argument("_Lockfilelock: null stream");
+    if (stream == nullptr) return;
     auto gate = PinFileStreamIfValid_nid_no_patch(stream);
+    if (!gate && !GuestStreamReadable_nid_no_patch(stream)) GuestFault_nid_no_patch("_Lockfilelock_nid_postfix");
     if (!gate) { errno = 9; throw std::runtime_error("_Lockfilelock: closed stream"); }
     gate->lock();
     try {
@@ -376,7 +377,7 @@ void APS5_VABI _Lockfilelock_nid_postfix(FileStream* stream) {
 }
 
 void APS5_VABI _Unlockfilelock_nid_no_patch(FileStream* stream) {
-    if (stream == nullptr) throw std::invalid_argument("_Unlockfilelock: null stream");
+    if (stream == nullptr) return;
     auto gate = stream->GatePtr_nid_no_patch();
     if (!gate) throw std::runtime_error("_Unlockfilelock: stream has no gate");
     std::FILE* const native = stream->RawHandle_nid_no_patch();
@@ -400,8 +401,9 @@ void APS5_VABI funlockfile_nid_postfix(FileStream* stream) {
 }
 
 int APS5_VABI ftrylockfile_nid_postfix(FileStream* stream) {
-    if (stream == nullptr) throw std::invalid_argument("ftrylockfile: null stream");
+    if (stream == nullptr) return 0;
     auto gate = PinFileStreamIfValid_nid_no_patch(stream);
+    if (!gate && !GuestStreamReadable_nid_no_patch(stream)) GuestFault_nid_no_patch("ftrylockfile_nid_postfix");
     if (!gate) { errno = 9; throw std::runtime_error("ftrylockfile: closed stream"); }
     if (!gate->try_lock()) {
         UnpinFileStream_nid_no_patch(stream);
