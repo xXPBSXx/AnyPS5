@@ -342,9 +342,19 @@ extern "C" {
 
 void* APS5_VABI mmap_nid_postfix(void* address, std::size_t length, int protection,
                                 int flags, int descriptor, std::int64_t offset) {
+    RangeNameEntry unnamed;
+    if ((flags & (GuestShared | GuestAnonymous)) == GuestAnonymous) {
+        try {
+            unnamed = CallerRangeName(__builtin_return_address(0));
+        } catch (const std::bad_alloc&) {
+            SetError(GuestNoMemory);
+            return reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1));
+        }
+    }
     int error = 0;
     void* mapped = Map(address, length, protection, flags, descriptor, offset, error);
     if (error != 0) SetError(error);
+    else if (std::size_t rounded = 0; !unnamed.empty() && RoundLength(length, rounded)) NameUnnamedRange(mapped, rounded, std::move(unnamed));
     return mapped;
 }
 

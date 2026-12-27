@@ -90,9 +90,11 @@ static int FailEveryAllocationOfAFixedRemap(bool named) {
         Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, page * pages, 0, 0, &before) == 0);
         Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, page * 2, 0, 0, &after) == 0);
         void* mapped = nullptr;
-        Require(sceKernelMapDirectMemory(&mapped, page * pages, readWrite, 0, before, 0) == 0);
+        Require(sceKernelMapDirectMemory2(&mapped, page * pages, 0, readWrite, 0, before, 0) == 0);
         auto* const base = static_cast<unsigned char*>(mapped);
-        if (!named) Require(sceKernelClearVirtualRangeName(base, page * pages) == 0);
+        VirtualQueryInfo info{};
+        Require(sceKernelVirtualQuery(base, 0, &info, sizeof(info)) == 0 && info.name[0] == '\0');
+        if (named) Require(sceKernelSetVirtualRangeName(base, page * pages, "a name that needs an allocation") == 0);
         void* target = base + page;
         bool threw = false;
         failAt.store(failure, std::memory_order_relaxed);
@@ -104,7 +106,6 @@ static int FailEveryAllocationOfAFixedRemap(bool named) {
         const bool everyAllocationWorked = failAt.exchange(0, std::memory_order_relaxed) > 0;
         failures += threw ? 1 : 0;
 
-        VirtualQueryInfo info{};
         if (!threw) Require(sceKernelVirtualQuery(target, 0, &info, sizeof(info)) == 0 && info.is_direct == 1 && info.offset + (reinterpret_cast<std::uintptr_t>(target) - info.start) == static_cast<std::uint64_t>(after));
         Require(Readable(base) && Readable(base + page * 3));
         for (std::size_t index = 1; index < 3; ++index) Require(Mapped(base + page * index) == Readable(base + page * index));

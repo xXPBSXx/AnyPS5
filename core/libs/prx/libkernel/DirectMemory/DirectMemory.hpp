@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "prx/libkernel/KernelErrors.hpp"
@@ -70,17 +71,24 @@ int DoMapFlexibleAnon(void** addr, size_t len, int prot, int flags);
 int DoMapZero(void** addr, size_t len, int prot, int flags);
 int DoMapFileBacked_nid_no_patch(void** addr, size_t len, int prot, int flags, int descriptor, std::uint64_t offset, size_t alignment);
 void ReleaseFlexibleMappingRange(std::uintptr_t address, size_t len);
+struct NamedRange {
+    std::uintptr_t end;
+    std::string name;
+};
+using RangeNameEntry = std::map<std::uintptr_t, NamedRange>::node_type;
+RangeNameEntry CallerRangeName(const void* returnAddress);
+void NameUnnamedRange(const void* addr, std::uint64_t len, RangeNameEntry entry);
 void DropRangeNames(std::uintptr_t address, size_t len);
 int DoMapShared(void** addr, size_t len, int prot, HostSharedMemory object);
 enum class PoolCommitment { None, Commit, Decommit };
 int DoMprotect(const void* addr, size_t len, int prot, bool requireMappedStart = true, PoolCommitment commitment = PoolCommitment::None);
 int DoMtypeprotect(const void* addr, size_t len, int type, int prot, bool requireMappedStart = true, PoolCommitment commitment = PoolCommitment::None, bool refuseFlexible = false);
 int DoMunmap(void* addr, size_t len);
-int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool* refinedReservation = nullptr);
+int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool* refinedReservation = nullptr, std::uintptr_t caller = 0);
 bool GuestPoolCommit(std::uintptr_t addr);
 std::size_t PoolCommittedBytes();
 bool GuestProtection(uintptr_t addr, int* prot);
-bool GuestReservation(std::uintptr_t addr, std::uintptr_t* start, std::uintptr_t* end);
+bool GuestReservation(std::uintptr_t addr, std::uintptr_t* start, std::uintptr_t* end, std::uintptr_t* caller = nullptr);
 bool GuestRangeMapped(std::uintptr_t start, std::uintptr_t end);
 void ForgetJitSharedMemory(int descriptor);
 void DuplicateJitSharedMemory(int from, int to);

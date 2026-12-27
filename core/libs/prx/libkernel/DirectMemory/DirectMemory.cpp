@@ -648,6 +648,7 @@ struct ReservationRange {
     std::uintptr_t end;
     std::uint64_t mappingSerial;
     std::uint64_t id;
+    std::uintptr_t caller;
 };
 
 using ReservationRanges = std::map<std::uintptr_t, ReservationRange>;
@@ -1528,7 +1529,7 @@ static std::uint64_t ReservationMappingSerial([[maybe_unused]] const GuestAlloca
 #endif
 }
 
-void RecordReservation(const void* addr, size_t len, std::uint64_t mappingSerial) {
+void RecordReservation(const void* addr, size_t len, std::uint64_t mappingSerial, std::uintptr_t caller) {
     const auto start = reinterpret_cast<std::uintptr_t>(addr);
     const auto end = start + len;
     std::lock_guard lock(g_reservationLock);
@@ -1539,8 +1540,8 @@ void RecordReservation(const void* addr, size_t len, std::uint64_t mappingSerial
 
     ReservationRanges replacement;
     if (first != last && first->first < start)
-        replacement.emplace(first->first, ReservationRange{start, first->second.mappingSerial, first->second.id});
-    replacement.emplace(start, ReservationRange{end, mappingSerial, ++MemoryState().lastReservationId});
+        replacement.emplace(first->first, ReservationRange{start, first->second.mappingSerial, first->second.id, first->second.caller});
+    replacement.emplace(start, ReservationRange{end, mappingSerial, ++MemoryState().lastReservationId, caller});
     if (first != last && std::prev(last)->second.end > end) replacement.emplace(end, std::prev(last)->second);
     g_reservations.erase(first, last);
     g_reservations.merge(replacement);
@@ -2376,7 +2377,7 @@ static bool IsUnbackedReservationRange([[maybe_unused]] const GuestAllocations::
 #endif
 }
 
-int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool* refinedReservation) {
+int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool* refinedReservation, std::uintptr_t caller) {
     constexpr int GuestMapNoOverwrite = 0x80;
     constexpr int GuestMapNoCoalesce = 0x400000;
     ValidateOutput(addr);
@@ -2408,7 +2409,7 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool*
                 if (!IsUnbackedReservationRange(mutation, *addr, len, parent->second.mappingSerial))
                     return SCE_KERNEL_ERROR_ENOMEM;
                 try {
-                    RecordReservation(*addr, len, parent->second.mappingSerial);
+                    RecordReservation(*addr, len, parent->second.mappingSerial, caller);
                 } catch (const std::bad_alloc&) {
                     return SCE_KERNEL_ERROR_ENOMEM;
                 }
@@ -2420,7 +2421,7 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool*
         if (mutation.Covers(*addr, len)) {
             if ((flags & GuestMapNoOverwrite) == 0 && RemapFixedIntoRegistered(mutation, *addr, len, 0, GuestMapFixedFlag)) {
                 RecordProtection(*addr, len, -1);
-                RecordReservation(*addr, len, ReservationMappingSerial(mutation, *addr, len));
+                RecordReservation(*addr, len, ReservationMappingSerial(mutation, *addr, len), caller);
                 return 0;
             }
         }
@@ -2451,7 +2452,7 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment, bool*
         throw;
     }
     *addr = mapped;
-    RecordReservation(mapped, len, ReservationMappingSerial(mutation, mapped, len));
+    RecordReservation(mapped, len, ReservationMappingSerial(mutation, mapped, len), caller);
     Trace("reserve %p+0x%zx flags=0x%x align=0x%zx", mapped, len, flags, alignment);
     return 0;
 }
@@ -2484,11 +2485,12 @@ void ForgetDirectMemory(int64_t start, size_t len) {
     Trace("release physical 0x%llx+0x%zx", static_cast<unsigned long long>(first), len);
 }
 
-bool GuestReservation(std::uintptr_t addr, std::uintptr_t* start, std::uintptr_t* end) {
+bool GuestReservation(std::uintptr_t addr, std::uintptr_t* start, std::uintptr_t* end, std::uintptr_t* caller) {
     const auto containing = FindReservation(addr);
     if (!containing) return false;
     *start = containing->first;
     *end = containing->second.end;
+    if (caller != nullptr) *caller = containing->second.caller;
     return true;
 }
 

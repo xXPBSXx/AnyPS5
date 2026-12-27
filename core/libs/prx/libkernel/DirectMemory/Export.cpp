@@ -109,17 +109,10 @@ struct PrtAperture {
     size_t length;
 };
 
-struct NamedRange {
- uintptr_t end;
- std::string name;
-};
-
 struct RangeNameState {
  std::mutex lock;
  std::map<uintptr_t, NamedRange> names;
 };
-
-using RangeNameEntry = std::map<uintptr_t, NamedRange>::node_type;
 
 RangeNameState& RangeNames() {
  static auto* state = new RangeNameState;
@@ -146,6 +139,27 @@ void EraseRangeNames(uintptr_t start, uintptr_t end) {
    it = names.erase(it);
   }
  }
+}
+
+constexpr char ClearedRangeName[] = "anon";
+
+void ClearRangeNames(uintptr_t start, uintptr_t end) {
+ std::map<uintptr_t, NamedRange> cleared;
+ auto& names = RangeNames().names;
+ auto it = names.lower_bound(start);
+ if (it != names.begin() && std::prev(it)->second.end > start) --it;
+ try {
+  for (; it != names.end() && it->first < end; ++it) {
+   const auto from = std::max(it->first, start);
+   const auto to = std::min(it->second.end, end);
+   if (!cleared.empty() && std::prev(cleared.end())->second.end == from) std::prev(cleared.end())->second.end = to;
+   else cleared.emplace(from, NamedRange{to, ClearedRangeName});
+  }
+ } catch (const std::bad_alloc&) {
+  cleared.clear();
+ }
+ EraseRangeNames(start, end);
+ names.merge(cleared);
 }
 
 constexpr uintptr_t RangeNameLowest = 0x4000;
@@ -185,25 +199,11 @@ int NameVirtualRange(const void* addr, uint64_t len, std::string name) {
 }
 
 void NameMappedRange(const void* addr, uint64_t len, const char* name) {
- if (std::string copy; name && CopyMappedName(name, copy)) NameVirtualRange(addr, len, std::move(copy));
+ if (std::string copy; name && CopyMappedName(name, copy)) NameVirtualRange(addr, len, copy.empty() ? ClearedRangeName : std::move(copy));
 }
 
-RangeNameEntry CallerRangeName(const void* returnAddress) {
- RangeNames();
- char name[32];
- std::snprintf(name, sizeof(name), "anon:%012llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(returnAddress)));
- std::map<uintptr_t, NamedRange> entry;
- entry.emplace(0, NamedRange{0, name});
- return entry.extract(entry.begin());
-}
-
-void NameUnnamedRange(const void* addr, uint64_t len, RangeNameEntry entry) {
- const auto start = reinterpret_cast<uintptr_t>(addr);
- entry.key() = start;
- entry.mapped().end = start + len;
- std::lock_guard lock(RangeNames().lock);
- EraseRangeNames(start, start + len);
- RangeNames().names.insert(std::move(entry));
+void WriteCallerName(char (&name)[32], uintptr_t caller) {
+ std::snprintf(name, sizeof(name), "anon:%012llx", static_cast<unsigned long long>(caller));
 }
 
 static int ReadMapSlot(void** addr, void*& hint) {
@@ -354,6 +354,24 @@ void ForgetLockedRange(uintptr_t start, uintptr_t end) {
 
 void ReleaseFlexibleMappingRange(std::uintptr_t address, size_t len) {
     _releaseFlexible(address, len);
+}
+
+RangeNameEntry CallerRangeName(const void* returnAddress) {
+ RangeNames();
+ char name[32];
+ WriteCallerName(name, reinterpret_cast<uintptr_t>(returnAddress));
+ std::map<uintptr_t, NamedRange> entry;
+ entry.emplace(0, NamedRange{0, name});
+ return entry.extract(entry.begin());
+}
+
+void NameUnnamedRange(const void* addr, uint64_t len, RangeNameEntry entry) {
+ const auto start = reinterpret_cast<uintptr_t>(addr);
+ entry.key() = start;
+ entry.mapped().end = start + len;
+ std::lock_guard lock(RangeNames().lock);
+ EraseRangeNames(start, start + len);
+ RangeNames().names.insert(std::move(entry));
 }
 
 void DropRangeNames(std::uintptr_t address, size_t len) {
@@ -564,6 +582,7 @@ int APS5_VABI sceKernelMunmap(uint64_t vaddr, size_t len) {
 int APS5_VABI sceKernelMmap(void* addr, size_t len, int prot, int flags, int fd, int64_t offset, void** res) {
  void* mapped = mmap_nid_postfix(addr, len, prot, flags, fd, offset);
  if (mapped == reinterpret_cast<void*>(static_cast<uintptr_t>(-1))) return SceKernelError(*__error_nid_postfix());
+ DropRangeNames(reinterpret_cast<uintptr_t>(mapped), (len + PS5_PAGE_SIZE - 1) & ~(PS5_PAGE_SIZE - 1));
  if (!GuestCopyOut_nid_no_patch(res, &mapped, sizeof(mapped))) {
   munmap_nid_postfix(mapped, len);
   return SCE_KERNEL_ERROR_EFAULT;
@@ -596,7 +615,7 @@ int APS5_VABI sceKernelReserveVirtualRange(void** addr, size_t len, int flags, s
  void* hint = nullptr;
  if (const int error = ReadMapSlot(addr, hint)) return error;
  bool refinedReservation = false;
- const int result = DoReserveVirtual(addr ? &hint : nullptr, len, flags, alignment, &refinedReservation);
+ const int result = DoReserveVirtual(addr ? &hint : nullptr, len, flags, alignment, &refinedReservation, reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
  if (result != 0 || refinedReservation) return result;
  _releaseFlexible(reinterpret_cast<uintptr_t>(hint), len);
  return WriteMapSlot(addr, hint);
@@ -608,23 +627,24 @@ static bool OnThreadStack(std::uintptr_t address) {
  return GuestThreadStack(address, &start, &end);
 }
 
+static bool QueryReservation(uintptr_t address, VirtualQueryInfo* info) {
+ uintptr_t start = 0;
+ uintptr_t end = 0;
+ uintptr_t caller = 0;
+ if (!GuestReservation(address, &start, &end, &caller)) return false;
+ info->start = start;
+ info->end = end;
+ if (caller != 0) WriteCallerName(info->name, caller);
+ return true;
+}
+
 static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info) {
  memset(info, 0, sizeof(VirtualQueryInfo));
  const auto address = reinterpret_cast<uintptr_t>(addr);
  constexpr int findNext = 1;
- std::uintptr_t reservedStart = 0;
- std::uintptr_t reservedEnd = 0;
- if (GuestReservation(address, &reservedStart, &reservedEnd)) {
-  info->start = reservedStart;
-  info->end = reservedEnd;
-  return 0;
- }
+ if (QueryReservation(address, info)) return 0;
  const auto best = GuestAllocations::GuestAllocationsLookup_nid_postfix(address, (flags & findNext) != 0);
- if (best != nullptr && best->address > address && GuestReservation(best->address, &reservedStart, &reservedEnd)) {
-  info->start = reservedStart;
-  info->end = reservedEnd;
-  return 0;
- }
+ if (best != nullptr && best->address > address && QueryReservation(best->address, info)) return 0;
  if (best != nullptr) {
   info->start = best->address;
   info->end = best->address + best->bytes;
@@ -829,7 +849,7 @@ int APS5_VABI sceKernelClearVirtualRangeName(const void* addr, uint64_t len) {
  if (len == 0) return 0;
  GuestArena::GuestArenaRequireMapperAccess_nid_no_patch(addr, len);
  std::lock_guard lock(RangeNames().lock);
- EraseRangeNames(start, start + len);
+ ClearRangeNames(start, start + len);
  return 0;
 }
 
