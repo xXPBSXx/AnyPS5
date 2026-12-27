@@ -78,7 +78,7 @@ static bool Readable(const unsigned char* address) {
     return readable;
 }
 
-static void FailEveryAllocationOfAFixedRemap() {
+static int FailEveryAllocationOfAFixedRemap(bool named) {
     constexpr std::size_t page = 0x4000;
     constexpr std::size_t pages = 4;
     constexpr int readWrite = 3;
@@ -92,6 +92,7 @@ static void FailEveryAllocationOfAFixedRemap() {
         void* mapped = nullptr;
         Require(sceKernelMapDirectMemory(&mapped, page * pages, readWrite, 0, before, 0) == 0);
         auto* const base = static_cast<unsigned char*>(mapped);
+        if (!named) Require(sceKernelClearVirtualRangeName(base, page * pages) == 0);
         void* target = base + page;
         bool threw = false;
         failAt.store(failure, std::memory_order_relaxed);
@@ -113,10 +114,46 @@ static void FailEveryAllocationOfAFixedRemap() {
         if (everyAllocationWorked) break;
     }
     Require(failures > 0);
+    return failures;
+}
+
+static int FailEveryAllocationInANamedHole(bool wider) {
+    constexpr std::size_t page = 0x4000;
+    constexpr std::size_t pages = 4;
+    constexpr int readWrite = 3;
+    constexpr int fixed = 0x10;
+    void* hole = nullptr;
+    Require(sceKernelMapFlexibleMemory(&hole, page * pages, readWrite, 0) == 0);
+    Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(hole), page * pages) == 0);
+    auto* const base = static_cast<unsigned char*>(hole);
+    int failures = 0;
+    for (long failure = 1;; ++failure) {
+        std::int64_t phys = 0;
+        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, page * 2, 0, 0, &phys) == 0);
+        Require(sceKernelSetVirtualRangeName(wider ? base : base + page, page * (wider ? pages : 2), "0123456789012345678901234567890") == 0);
+        void* target = base + page;
+        bool threw = false;
+        failAt.store(failure, std::memory_order_relaxed);
+        try {
+            Require(sceKernelMapDirectMemory(&target, page * 2, readWrite, fixed, phys, 0) == 0);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        const bool everyAllocationWorked = failAt.exchange(0, std::memory_order_relaxed) > 0;
+        failures += threw ? 1 : 0;
+        Require(sceKernelReleaseDirectMemory(phys, page * 2) == 0);
+        Require(sceKernelClearVirtualRangeName(base, page * pages) == 0);
+        if (everyAllocationWorked) break;
+    }
+    Require(failures > 0);
+    return failures;
 }
 
 int main() {
     FailEveryAllocation(false);
     FailEveryAllocation(true);
-    FailEveryAllocationOfAFixedRemap();
+    const int unnamedRemapFailures = FailEveryAllocationOfAFixedRemap(false);
+    Require(FailEveryAllocationOfAFixedRemap(true) == unnamedRemapFailures);
+    const int exactHoleFailures = FailEveryAllocationInANamedHole(false);
+    Require(FailEveryAllocationInANamedHole(true) == exactHoleFailures);
 }

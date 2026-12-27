@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -125,12 +126,19 @@ RangeNameState& RangeNames() {
  return *state;
 }
 
+void KeepRestNamedIfMemoryAllows(std::map<uintptr_t, NamedRange>& names, uintptr_t start, const NamedRange& range) {
+ try {
+  names.emplace(start, range);
+ } catch (const std::bad_alloc&) {
+ }
+}
+
 void EraseRangeNames(uintptr_t start, uintptr_t end) {
  auto& names = RangeNames().names;
  auto it = names.lower_bound(start);
  if (it != names.begin() && std::prev(it)->second.end > start) --it;
  while (it != names.end() && it->first < end) {
-  if (it->second.end > end) names.emplace(end, NamedRange{it->second.end, it->second.name});
+  if (it->second.end > end) KeepRestNamedIfMemoryAllows(names, end, it->second);
   if (it->first < start) {
    it->second.end = start;
    ++it;
@@ -181,6 +189,7 @@ void NameMappedRange(const void* addr, uint64_t len, const char* name) {
 }
 
 RangeNameEntry CallerRangeName(const void* returnAddress) {
+ RangeNames();
  char name[32];
  std::snprintf(name, sizeof(name), "anon:%012llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(returnAddress)));
  std::map<uintptr_t, NamedRange> entry;
